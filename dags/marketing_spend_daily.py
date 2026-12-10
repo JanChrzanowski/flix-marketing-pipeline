@@ -57,6 +57,7 @@ def _window(context: dict[str, Any]) -> Window:
     start_date=datetime(2025, 1, 1, tzinfo=UTC),
     end_date=datetime(2025, 2, 10, tzinfo=UTC),
     catchup=True,
+    is_paused_upon_creation=False,
     max_active_runs=1,
     default_args=DEFAULT_ARGS,
     params={"lookback_days": Param(DEFAULT_LOOKBACK_DAYS, type="integer", minimum=0)},
