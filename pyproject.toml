@@ -1,0 +1,129 @@
+[project]
+name = "flix-spend"
+version = "0.1.0"
+description = "Airflow pipeline delivering daily EUR marketing spend by country, brand and channel."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[project.scripts]
+flix-spend = "flix_spend.cli:main"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.0",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.17.7",
+    "sqlfluff>=3.4",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/flix_spend"]
+
+# ---------------------------------------------------------------------------
+# Ruff: lint + format. DAG-only rules live in dags/ruff.toml (extends this file).
+# Rule reference: https://docs.astral.sh/ruff/rules/
+# ---------------------------------------------------------------------------
+[tool.ruff]
+required-version = ">=0.17.7"
+target-version = "py312"
+line-length = 120
+src = ["src", "tests", "dags"]
+extend-exclude = ["logs", "config", "plugins", "warehouse", "landing-data"]
+
+[tool.ruff.lint]
+# Preview is on only for rules named by exact code below (the newer Airflow rules).
+preview = true
+explicit-preview-rules = true
+
+select = [
+    # --- Airflow ---
+    "AIR",     # Airflow: task_id/variable mismatch, DAG without schedule, Airflow 3 removed/moved APIs
+    "AIR003",  # (preview) Variable.get() outside a task = DB query on every DAG parse
+    "AIR004",  # (preview) @task.branch that should be @task.short_circuit
+    "AIR201",  # (preview) xcom_pull in a template string instead of passing the task output
+    "AIR202",  # (preview) task returning a dict without multiple_outputs set explicitly
+    "AIR304",  # (preview) dynamic values (now(), random) in DAG arguments
+    "AIR321",  # (preview) APIs moved in Airflow 3.1, ready for the next upgrade
+
+    # --- Correctness ---
+    "F",       # pyflakes: undefined names, unused imports/variables
+    "E", "W",  # pycodestyle errors and warnings
+    "B",       # bugbear: mutable defaults, loop-variable closures, etc.
+    "PL",      # pylint: complexity limits, magic values, redefinitions
+    "C90",     # mccabe complexity
+    "RUF",     # ruff-specific: mutable class defaults, ambiguous chars, unused noqa
+
+    # --- Data engineering safety ---
+    "DTZ",     # naive datetimes: every timestamp must carry a timezone
+    "S",       # bandit: S608 SQL built with f-strings, hardcoded passwords, unsafe subprocess
+    "BLE",     # blind `except Exception`
+    "TRY",     # exception hygiene: re-raise with cause, log with traceback
+    "FBT",     # boolean positional args (`load(df, True)` -> `load(df, full_refresh=True)`)
+    "PD",      # pandas-vet: no inplace=, .values, pd.merge, etc.
+    "NPY",     # NumPy: legacy random API, deprecated aliases
+    "PERF",    # performance: needless list() casts, try/except in loops
+    "TID",     # tidy imports: banned APIs (see below), no relative imports
+
+    # --- Logging & output ---
+    "LOG",     # logging misuse (root logger, exc_info outside except)
+    "G",       # no f-strings in log calls; use lazy %-args or extra={}
+    "T20",     # no print(): use logging, which ends up in the Airflow task log
+
+    # --- Style & modernisation ---
+    "I",       # import sorting
+    "N",       # pep8 naming
+    "UP",      # pyupgrade to 3.12 syntax
+    "ANN",     # type annotations on functions
+    "A",       # shadowing builtins (`id`, `type`, `filter`, ...)
+    "C4",      # comprehensions
+    "SIM",     # simplifiable code
+    "RET",     # return statements
+    "PIE",     # misc. lints (needless pass, duplicate class fields)
+    "PTH",     # pathlib over os.path
+    "FURB",    # refurb: modern idioms
+    "ERA",     # commented-out code
+    "PT",      # pytest style
+]
+
+ignore = [
+    "ANN401",  # `Any` is unavoidable for Airflow's **context
+    "TRY003",  # long messages in custom exceptions are fine
+    "PLR0913", # configured via max-args below instead
+]
+
+[tool.ruff.lint.pylint]
+max-args = 8
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.isort]
+known-first-party = ["flix_spend"]
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"datetime.datetime.now".msg = "Wall-clock time breaks idempotent reruns: use data_interval_start / logical_date."
+"datetime.datetime.utcnow".msg = "Wall-clock time breaks idempotent reruns: use data_interval_start / logical_date."
+"datetime.date.today".msg = "Wall-clock time breaks idempotent reruns: use data_interval_start / logical_date."
+"pendulum.now".msg = "Wall-clock time breaks idempotent reruns: use data_interval_start / logical_date."
+"pendulum.today".msg = "Wall-clock time breaks idempotent reruns: use data_interval_start / logical_date."
+"airflow.operators.python.PythonOperator".msg = "Use the TaskFlow API (@task from airflow.sdk)."
+"airflow.providers.standard.operators.python.PythonOperator".msg = "Use the TaskFlow API (@task from airflow.sdk)."
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "ANN", "PLR2004", "FBT", "TID251"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"

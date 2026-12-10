@@ -1,0 +1,189 @@
+# Local Airflow 3 stack: LocalExecutor + PostgreSQL, no example DAGs.
+#
+# WARNING: This configuration is for local development. Do not use it in production.
+#
+# Start:   docker compose up -d        -> UI at http://localhost:8080 (airflow / airflow)
+# Stop:    docker compose down          (add -v to also wipe the metadata database)
+# CLI:     docker compose run --rm airflow-cli dags list
+#
+# Optional variables (environment or .env file):
+#
+# AIRFLOW_IMAGE_NAME           - Airflow image.                 Default: apache/airflow:3.0.6
+# AIRFLOW_UID                  - User ID in Airflow containers. Default: 50000
+#                                (on Linux set it to `id -u` so mounted files are owned by you)
+# AIRFLOW_PROJ_DIR             - Base path for mounted folders. Default: .
+# AIRFLOW_APISERVER_PORT       - Host port for the UI/API.      Default: 8080
+# _AIRFLOW_WWW_USER_USERNAME   - Admin username.                Default: airflow
+# _AIRFLOW_WWW_USER_PASSWORD   - Admin password.                Default: airflow
+# _PIP_ADDITIONAL_REQUIREMENTS - Extra pip packages installed at every container start.
+#                                For quick checks only; build a custom image instead.
+---
+x-airflow-common:
+  &airflow-common
+  # To add dependencies, comment out `image`, add a Dockerfile next to this file,
+  # uncomment `build` and run `docker compose build`.
+  image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:3.0.6}
+  # build: .
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: ''
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
+    # Shared secret so tokens issued by the API server are accepted by the scheduler's
+    # task runners (otherwise each container generates its own random secret).
+    AIRFLOW__API_AUTH__JWT_SECRET: 'local-dev-jwt-secret-change-me'
+    AIRFLOW__API__EXPOSE_CONFIG: 'true'
+    # Simple HTTP server on the scheduler used by the health check below.
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    _PIP_ADDITIONAL_REQUIREMENTS: ${_PIP_ADDITIONAL_REQUIREMENTS:-}
+    AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'
+    # Pipeline package (stdlib only) and its settings. Airflow is the "production" orchestrator,
+    # so it writes to warehouse/prod.db; the CLI defaults to dev.db and tests use test.db.
+    PYTHONPATH: /opt/airflow/src
+    FLIX_ENV: prod
+    FLIX_LANDING_DIR: /opt/airflow/landing-data
+    FLIX_WAREHOUSE_DIR: /opt/airflow/warehouse
+    FLIX_SQL_DIR: /opt/airflow/sql
+    FLIX_SEEDS_DIR: /opt/airflow/seeds
+  volumes:
+    - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
+    - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+    - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
+    - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+    - ${AIRFLOW_PROJ_DIR:-.}/landing-data:/opt/airflow/landing-data:ro
+    - ${AIRFLOW_PROJ_DIR:-.}/warehouse:/opt/airflow/warehouse
+    - ${AIRFLOW_PROJ_DIR:-.}/src:/opt/airflow/src:ro
+    - ${AIRFLOW_PROJ_DIR:-.}/sql:/opt/airflow/sql:ro
+    - ${AIRFLOW_PROJ_DIR:-.}/seeds:/opt/airflow/seeds:ro
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on:
+    &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - "65432:5432"
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "${AIRFLOW_APISERVER_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-triggerer:
+    <<: *airflow-common
+    command: triggerer
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type TriggererJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  # One-shot: creates folders, migrates the DB and creates the admin user.
+  # Runs automatically before the other Airflow services on `docker compose up`.
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -p /opt/airflow/{logs,dags,plugins,config,warehouse}
+        /entrypoint airflow version
+        # Writes a default airflow.cfg into ./config if it does not exist yet.
+        /entrypoint airflow config list >/dev/null
+        # Creates warehouse/{dev,test,prod}.db if missing; existing data is left untouched.
+        for env in dev test prod; do
+          python -c "import sqlite3, sys; sqlite3.connect(sys.argv[1]).execute('PRAGMA user_version = 1')" "/opt/airflow/warehouse/$${env}.db"
+        done
+        ls -l /opt/airflow/warehouse
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/{logs,dags,plugins,config,warehouse}
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+      _PIP_ADDITIONAL_REQUIREMENTS: ''
+    user: "0:0"
+
+  # Ad-hoc CLI: docker compose run --rm airflow-cli <airflow subcommand>
+  airflow-cli:
+    <<: *airflow-common
+    profiles:
+      - debug
+    environment:
+      <<: *airflow-common-env
+      CONNECTION_CHECK_MAX_COUNT: "0"
+    entrypoint: ["/entrypoint", "airflow"]
+    command: ["version"]
+    depends_on:
+      <<: *airflow-common-depends-on
+
+volumes:
+  postgres-db-volume:
